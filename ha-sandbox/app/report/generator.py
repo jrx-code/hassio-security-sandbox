@@ -5,11 +5,14 @@ import html as html_mod
 import io
 import json
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
+from functools import lru_cache
 
 from app.config import settings
 from app.models import ScanJob
+from app.report.components import comparison, repository_key
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +29,9 @@ def generate_report(job: ScanJob, learning_data: dict | None = None) -> Path:
         "id": job.id,
         "name": job.name,
         "repo_url": job.repo_url,
+        "version": (job.manifest.version if job.manifest else "") or job.requested_revision,
+        "source_instance": job.source_instance,
+        "requested_revision": job.requested_revision,
         "status": job.status.value,
         "created_at": job.created_at.isoformat(),
         "completed_at": datetime.now().isoformat(),
@@ -51,13 +57,48 @@ def generate_report(job: ScanJob, learning_data: dict | None = None) -> Path:
         ],
     }
 
+    if report["version"]:
+        reports = [r for r in load_summaries()
+                   if (r.get("source_instance") or "") == job.source_instance
+                   and r.get("version") and r["version"] != report["version"]
+                   and repository_key(r.get("repo_url") or "") == repository_key(job.repo_url)
+                   and (r.get("completed_at") or "") < report["completed_at"] and r.get("status") == "done"]
+        if reports:
+            latest = max(reports, key=lambda r: (r["completed_at"], r["id"]))
+            old = load_report(latest["id"])
+            report["comparison"] = comparison(report, [old]) if old else None
+
     if learning_data:
         report["learning"] = learning_data
 
     filepath = report_dir / f"{job.id}.json"
-    filepath.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    temporary = filepath.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    temporary.replace(filepath)
     log.info("Report saved: %s", filepath)
     return filepath
+
+
+@lru_cache(maxsize=4096)
+def _summary(path: Path, mtime_ns: int, size: int):
+    report = json.loads(path.read_text())
+    if not isinstance(report, dict) or report.get("id") != path.stem:
+        return None
+    return {k: report.get(k) for k in ("id", "name", "repo_url", "status", "completed_at",
+            "source_instance", "requested_revision", "ai_score", "score_label", "version")}
+
+
+def load_summaries() -> list[dict]:
+    summaries = []
+    for path in Path(settings.reports_dir).glob("*.json"):
+        try:
+            st = path.stat()
+            summary = _summary(path, st.st_mtime_ns, st.st_size)
+            if summary:
+                summaries.append(summary)
+        except (ValueError, OSError):
+            continue
+    return summaries
 
 
 def load_all_reports() -> list[dict]:
@@ -77,6 +118,8 @@ def load_all_reports() -> list[dict]:
 def load_report(report_id: str) -> dict | None:
     """Load a single report by ID."""
     report_dir = Path(settings.reports_dir)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", report_id):
+        return None
     filepath = report_dir / f"{report_id}.json"
     if filepath.exists():
         try:

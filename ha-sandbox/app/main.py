@@ -8,14 +8,17 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from fastapi.responses import FileResponse
+from app.report.components import latest_components, repository_key
 from fastapi import BackgroundTasks, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from app import settings as app_settings
-from app import storage
+import httpx
+from app import community, instances, storage
 from app.ai.ollama import list_ollama_models, test_ollama, test_public_api
-from app.report.generator import export_csv, export_html, export_pdf, export_sarif, load_all_reports, load_report
+from app.report.generator import export_csv, export_html, export_pdf, export_sarif, load_all_reports, load_report, load_summaries
 from app.report.mqtt import disconnect, publish_discovery, publish_status
 from app import hacs_autoscan_api, hacs_watcher
 from app.scanner.hacs_list import fetch_installed_hacs, repo_to_url, test_ha_connection
@@ -88,12 +91,17 @@ async def ingress_middleware(request: Request, call_next):
     return response
 
 
-async def _run_scan_background(repo_url: str, name: str, batch_id: str = ""):
-    job_id = f"{name or repo_url}"
+async def _run_scan_background(repo_url: str, name: str, batch_id: str = "", *, revision="", source_instance=""):
+    job_id = uuid.uuid4().hex if source_instance else f"{name or repo_url}"
     storage.create_job(job_id, name, repo_url, batch_id=batch_id)
     async with _scan_semaphore:
         try:
-            job = await run_scan(repo_url, name)
+            if source_instance:
+                job = await run_scan(repo_url, name, revision=revision, source_instance=source_instance)
+                if job.status == "failed":
+                    raise RuntimeError(job.error)
+            else:
+                job = await run_scan(repo_url, name)
             storage.complete_job(job_id)
             if batch_id:
                 storage.batch_job_done(batch_id, success=True)
@@ -109,7 +117,11 @@ async def _run_batch_background(batch_id: str, repos: list[dict]):
     for item in repos:
         url = item["url"]
         name = item.get("name", "")
-        await _run_scan_background(url, name, batch_id=batch_id)
+        if item.get("source_instance") and item.get("revision"):
+            await _run_scan_background(url, name, batch_id=batch_id, revision=item["revision"],
+                                       source_instance=item["source_instance"])
+        else:
+            await _run_scan_background(url, name, batch_id=batch_id)
 
 
 # --- Pages ---
@@ -164,6 +176,89 @@ async def api_installed():
     return JSONResponse(content=await fetch_installed_hacs())
 
 
+@app.get("/api/instances")
+def list_instances():
+    return sorted(instances.configured_instances())
+
+
+@app.get("/api/instances/{instance}/components")
+async def instance_components(instance: str):
+    try:
+        entries = await instances.inventory(instance)
+    except KeyError:
+        return JSONResponse({"error": "Unknown instance"}, status_code=404)
+    except (TimeoutError, RuntimeError):
+        return JSONResponse({"error": "Instance inventory unavailable"}, status_code=503)
+    scores = await asyncio.to_thread(lambda: latest_components(
+        r for r in load_summaries() if r.get("source_instance") == instance))
+    return [{"repository": item["repository"], "version": item["installed_version"],
+             "report": scores.get(repository_key(item["repository"]))} for item in entries]
+
+
+@app.post("/api/instances/{instance}/scan")
+async def scan_instance(instance: str, request: Request, background_tasks: BackgroundTasks):
+    if request.headers.get("X-Sandbox-Action") != "scan-instance":
+        return JSONResponse({"error": "Explicit scan action required"}, status_code=400)
+    try:
+        entries = await instances.inventory(instance)
+    except KeyError:
+        return JSONResponse({"error": "Unknown instance"}, status_code=404)
+    except (TimeoutError, RuntimeError):
+        return JSONResponse({"error": "Instance inventory unavailable"}, status_code=503)
+    repos = [dict(target, source_instance=instance) for item in entries if (target := instances.scannable(item))]
+    if not repos:
+        return JSONResponse({"error": "No installed repositories with a usable release tag or commit"}, status_code=422)
+    batch = uuid.uuid4().hex[:12]
+    storage.create_batch(batch, len(repos))
+    background_tasks.add_task(_run_batch_background, batch, repos)
+    return {"batch_id": batch, "total": len(repos), "skipped": len(entries) - len(repos)}
+
+
+@app.post("/api/report/{report_id}/share-rating")
+async def share_rating(report_id: str, request: Request):
+    if request.headers.get("X-Sandbox-Action") != "share-rating":
+        return JSONResponse({"error": "Explicit sharing action required"}, status_code=400)
+    report = load_report(report_id)
+    if not report:
+        return JSONResponse({"error": "Report not found"}, status_code=404)
+    try:
+        return await community.share_report(report)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    except httpx.HTTPError:
+        return JSONResponse({"error": "Ratings hub did not accept the update"}, status_code=502)
+
+
+@app.get("/api/component-scores")
+def component_scores(repository: str | None = None):
+    scores = latest_components(r for r in load_summaries() if not r.get("source_instance"))
+    if repository is None:
+        return scores
+    score = scores.get(repository_key(repository))
+    if score is None:
+        return JSONResponse({"error": "No completed scan for this repository"}, status_code=404)
+    return score
+
+
+@app.get("/api/installed-scores")
+async def installed_scores():
+    try:
+        async with asyncio.timeout(15):
+            inventory = await fetch_installed_hacs(raise_on_error=True)
+    except (TimeoutError, RuntimeError):
+        return JSONResponse({"error": "HACS inventory unavailable"}, status_code=503)
+    scores = await asyncio.to_thread(lambda: latest_components(r for r in load_summaries() if not r.get("source_instance")))
+    return {entry["repository"]: scores.get(repository_key(entry["repository"]), {
+        "name": entry["name"], "id": None, "ai_score": None, "completed_at": None,
+    }) for entry in inventory}
+
+
+@app.get("/sandbox-card.js")
+def dashboard_card():
+    return FileResponse(Path(__file__).parent / "web/static/sandbox-card.js",
+                        media_type="text/javascript", filename="sandbox-card.js")
+
+
 @app.get("/api/reports")
 async def api_reports():
     return JSONResponse(content=load_all_reports())
@@ -173,6 +268,9 @@ async def api_reports():
 async def api_report(report_id: str):
     report = load_report(report_id)
     if report:
+        config = community.client_config()
+        report["can_share_rating"] = bool(config and repository_key(report.get("repo_url")) in config[2]
+                                          and report.get("ai_score") is not None and report.get("status") == "done")
         return JSONResponse(content=report)
     return JSONResponse(content={"error": "not found"}, status_code=404)
 
@@ -325,7 +423,7 @@ async def api_scan_batch(request: Request, background_tasks: BackgroundTasks):
         url = item.get("url", "")
         if not url.startswith("http"):
             item["url"] = f"https://github.com/{url}.git"
-        normalized.append(item)
+        normalized.append({"url": item["url"], "name": item.get("name", "")})
     repos = normalized
 
     batch_id = uuid.uuid4().hex[:12]

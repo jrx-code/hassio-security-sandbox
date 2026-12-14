@@ -38,6 +38,7 @@ DEFAULTS = {
     "hacs_autoscan_enabled": False,
     # Notification alerts (#3)
     "alerts_enabled": True,
+    "regression_alert_drop": 2.0,
     "alert_severity_threshold": "critical",  # critical | high | medium
     "alert_cooldown_seconds": 3600,
     "alert_notify_service": "",  # e.g. notify.mobile_app_pixel

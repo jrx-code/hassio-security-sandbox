@@ -129,11 +129,13 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
     return list(by_key.values())
 
 
-async def run_scan(repo_url: str, name: str = "") -> ScanJob:
+async def run_scan(repo_url: str, name: str = "", *, revision: str = "", source_instance: str = "") -> ScanJob:
     """Run the full scan pipeline on a repository URL."""
     job = ScanJob(
         id=uuid.uuid4().hex[:12],
         repo_url=repo_url,
+        requested_revision=revision,
+        source_instance=source_instance,
         name=name,
     )
 
@@ -234,6 +236,7 @@ async def run_scan(repo_url: str, name: str = "") -> ScanJob:
         try:
             # L.1: Extract and store fingerprint
             fp = extract_fingerprint(repo_path, domain=domain, repo_url=job.repo_url)
+            prev_fp = storage.get_last_fingerprint(repo_url=job.repo_url)
             storage.save_fingerprint(job.id, fp)
             learning_data["fingerprint"] = {
                 "total_lines": fp.get("total_lines", 0),
@@ -245,7 +248,6 @@ async def run_scan(repo_url: str, name: str = "") -> ScanJob:
             }
 
             # Check for fingerprint changes vs previous scan
-            prev_fp = storage.get_last_fingerprint(domain=domain, repo_url=job.repo_url)
             if prev_fp and prev_fp["fingerprint_hash"] != fp["fingerprint_hash"]:
                 changes = fingerprint_diff(prev_fp, fp)
                 if changes:
@@ -282,8 +284,12 @@ async def run_scan(repo_url: str, name: str = "") -> ScanJob:
         except Exception as e:
             log.warning("[%s] MQTT publish failed (non-fatal): %s", job.id, e)
         try:
-            from app.alerts import maybe_alert
+            from app.alerts import maybe_alert, notify_score_regression
             await maybe_alert(job)
+            if job.requested_revision or (job.manifest and job.manifest.version):
+                from app.report.generator import load_report
+                report = load_report(job.id) or {}
+                await notify_score_regression(job, report.get("comparison"))
         except Exception as e:
             log.warning("[%s] Alert dispatch failed (non-fatal): %s", job.id, e)
         log.info("[%s] Done: %d findings, score=%s", job.id, len(job.findings), job.ai_score)

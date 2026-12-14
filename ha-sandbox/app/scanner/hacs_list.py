@@ -11,7 +11,7 @@ from app.config import settings
 log = logging.getLogger(__name__)
 
 
-async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None = None) -> list[dict]:
+async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
     """Fetch installed HACS components from Home Assistant via WebSocket.
 
     Returns list of dicts with keys: repository, full_name, category, installed_version, name.
@@ -20,21 +20,28 @@ async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None =
     token = ha_token or settings.ha_token
     if not token:
         log.warning("No HA token configured, cannot fetch installed HACS")
+        if raise_on_error:
+            raise RuntimeError("HACS inventory unavailable")
         return []
 
     # Convert http(s) URL to ws(s) URL
     ws_url = url.replace("https://", "wss://").replace("http://", "ws://")
-    ws_url = f"{ws_url}/api/websocket"
+    ws_url = f"{ws_url.rstrip('/')}/api/websocket"
 
     try:
-        import websockets
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidStatus
+
+        class DirectConnect(connect):
+            def process_redirect(self, exc):
+                if isinstance(exc, InvalidStatus):
+                    return exc
+                return super().process_redirect(exc)
         ssl_ctx = None
         if ws_url.startswith("wss://"):
             ssl_ctx = ssl.create_default_context()
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
 
-        async with websockets.connect(ws_url, ssl=ssl_ctx, max_size=20 * 1024 * 1024) as ws:
+        async with DirectConnect(ws_url, ssl=ssl_ctx, max_size=20 * 1024 * 1024) as ws:
             # Receive auth_required
             await ws.recv()
 
@@ -42,7 +49,9 @@ async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None =
             await ws.send(json.dumps({"type": "auth", "access_token": token}))
             auth_resp = json.loads(await ws.recv())
             if auth_resp.get("type") != "auth_ok":
-                log.error("HA auth failed: %s", auth_resp)
+                log.error("Home Assistant rejected the inventory credentials")
+                if raise_on_error:
+                    raise RuntimeError("HACS inventory unavailable")
                 return []
 
             # Request HACS repos
@@ -50,7 +59,9 @@ async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None =
             resp = json.loads(await ws.recv())
 
             if not resp.get("success"):
-                log.error("HACS repos request failed: %s", resp)
+                log.error("HACS inventory request rejected")
+                if raise_on_error:
+                    raise RuntimeError("HACS inventory unavailable")
                 return []
 
             repos = resp.get("result", [])
@@ -70,9 +81,13 @@ async def fetch_installed_hacs(ha_url: str | None = None, ha_token: str | None =
 
     except ImportError:
         log.error("websockets package not installed")
+        if raise_on_error:
+            raise RuntimeError("HACS inventory unavailable")
         return []
     except Exception as e:
-        log.error("Failed to fetch installed HACS: %s", e)
+        log.error("Failed to fetch installed HACS (%s)", type(e).__name__)
+        if raise_on_error:
+            raise RuntimeError("HACS inventory unavailable")
         return []
 
 

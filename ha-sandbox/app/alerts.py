@@ -135,7 +135,7 @@ async def create_persistent_notification(
     }
     own_client = client is None
     if own_client:
-        client = httpx.AsyncClient(timeout=15.0, verify=False)
+        client = httpx.AsyncClient(timeout=15.0)
     assert client is not None
     try:
         resp = await client.post(url, headers=headers, json=payload)
@@ -168,7 +168,7 @@ async def call_notify_service(
     payload = {"title": title, "message": message}
     own_client = client is None
     if own_client:
-        client = httpx.AsyncClient(timeout=15.0, verify=False)
+        client = httpx.AsyncClient(timeout=15.0)
     assert client is not None
     try:
         resp = await client.post(url, headers=headers, json=payload)
@@ -212,6 +212,22 @@ def _alert_config() -> dict[str, Any]:
         **_ha_endpoint(cfg),
         "mqtt_enabled": bool(cfg.get("mqtt_enabled", True)),
     }
+
+
+async def notify_score_regression(job: ScanJob, change: dict | None) -> None:
+    if not change or change["delta"] is None:
+        return
+    config = app_settings.load()
+    threshold = float(config.get("regression_alert_drop", 2))
+    if not config.get("alerts_enabled") or threshold <= 0 or -change["delta"] < threshold:
+        return
+    endpoint = _ha_endpoint(config)
+    await create_persistent_notification(
+        **endpoint, notification_id=notification_id_for(component_key(job)) + "_regression",
+        title="Sandbox score regression",
+        message=(f"{job.name}: {change['from_version']} → {change['to_version']}, "
+                 f"score change {change['delta']:+g}."),
+    )
 
 
 async def maybe_alert(job: ScanJob) -> dict[str, Any] | None:
