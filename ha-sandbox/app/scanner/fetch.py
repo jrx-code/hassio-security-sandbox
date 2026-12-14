@@ -33,6 +33,8 @@ def clone_repo(job: ScanJob) -> Path:
         ref = revision if re.fullmatch(r"[0-9a-fA-F]{40}", revision) else "refs/tags/" + revision
         origin.fetch(ref, depth=1)
         target.git.checkout("--detach", "FETCH_HEAD")
+        if ref == revision and target.head.commit.hexsha.lower() != revision.lower():
+            raise ValueError("Checked out commit differs from installed revision")
     else:
         Repo.clone_from(job.repo_url, str(dest), depth=1)
     return dest

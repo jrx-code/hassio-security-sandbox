@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.1
+
+- Show a verified commit only when the installed full Git SHA matches the pinned scan. Label matching installed tags separately.
+- Verify the HA certificate in the connection test as well as inventory collection.
+
 ## 0.23.0
 
 - Add optional remote HACS inventories, installed tag scans and a HACS repository detail badge.

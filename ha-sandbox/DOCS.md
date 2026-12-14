@@ -81,7 +81,7 @@ To show a scan badge on the HACS repository detail page, use the same JavaScript
 module as a frontend extra module, with your add-on slug as the URL query
 parameter (for example `/local/sandbox-card.js?addon=YOUR_REPOSITORY_ID_ha_security_sandbox`).
 The badge uses the local completed scan and links to its report. Unrated means
-there is no scored scan. A scan score does not certify the publisher.
+there is no scored scan. A matching full installed commit and pinned scan earns a Verified commit label. A matching tag is identified separately. These describe the scanned revision.
 
 ### Opt-in community ratings
 
