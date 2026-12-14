@@ -110,6 +110,13 @@ if (badgeAddon) {
       }
       const rating = {SAFE: "Safe", CAUTION: "Warning", DANGER: "Critical"}[score?.score_label];
       badge.textContent = rating ? "Sandbox: " + rating + " · " + score.ai_score + "/10" : "Sandbox: Unrated";
+      const installed = repository.installed && repository.installed_version;
+      if (installed && typeof score?.requested_revision === "string" && installed === score.requested_revision) {
+        const commit = /^[0-9a-f]{40}$/i.test(installed);
+        badge.append(commit ? " · Verified commit" : " · Installed tag matches scan");
+        badge.title = commit ? "This scan used the exact installed Git commit." :
+          "This scan used the tag HACS reports as installed.";
+      }
       Object.assign(badge.style, {position:"fixed",right:"1rem",bottom:"3rem",zIndex:"5",
         padding:".4rem .8rem",background:"var(--card-background-color, white)",color:"var(--primary-text-color, black)",
         border:"1px solid currentColor",borderRadius:"1rem"});

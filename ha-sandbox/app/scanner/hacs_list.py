@@ -121,7 +121,7 @@ def repo_to_url(repo_full_name: str) -> str:
 async def test_ha_connection(ha_url: str, ha_token: str) -> dict:
     """Test HA connection and HACS availability."""
     try:
-        async with httpx.AsyncClient(timeout=10.0, verify=False) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             resp = await client.get(
                 f"{ha_url}/api/",
                 headers={"Authorization": f"Bearer {ha_token}"},
