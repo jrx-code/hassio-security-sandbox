@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -22,7 +23,18 @@ def clone_repo(job: ScanJob) -> Path:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     log.info("Cloning %s -> %s", job.repo_url, dest)
-    Repo.clone_from(job.repo_url, str(dest), depth=1)
+    if job.requested_revision:
+        revision = job.requested_revision
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", revision) or ".." in revision:
+            raise ValueError("Unsupported installed revision")
+        target = Repo.init(dest)
+        origin = target.create_remote("origin", job.repo_url)
+        # Fetch the installed tag (or full commit), never substitute the default branch.
+        ref = revision if re.fullmatch(r"[0-9a-fA-F]{40}", revision) else "refs/tags/" + revision
+        origin.fetch(ref, depth=1)
+        target.git.checkout("--detach", "FETCH_HEAD")
+    else:
+        Repo.clone_from(job.repo_url, str(dest), depth=1)
     return dest
 
 

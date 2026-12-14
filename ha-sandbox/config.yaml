@@ -1,5 +1,5 @@
 name: "HA Security Sandbox"
-version: "0.22.0"
+version: "0.23.0"
 slug: ha_security_sandbox
 description: "Security scanner for Home Assistant custom components — static analysis + AI review"
 url: "https://github.com/jrx-code/hassio-security-sandbox"
@@ -34,6 +34,7 @@ host_network: false
 
 # User-configurable options
 options:
+  remote_instances: []
   ai_provider: ollama
   ollama_url: "http://homeassistant:11434"
   ollama_model: "qwen2.5-coder:14b"
@@ -48,6 +49,13 @@ options:
   log_level: info
 
 schema:
+  community_url: "url?"
+  community_token: "password?"
+  community_repositories: "str?"
+  remote_instances:
+    - name: str
+      url: url
+      token: password
   ai_provider: "list(ollama|public)"
   ollama_url: "url"
   ollama_model: "str"

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.23.0
+
+- Add optional remote HACS inventories, installed tag scans and a HACS repository detail badge.
+- Share aggregate scan ratings with an independently hosted community hub on explicit request.
+
+- Add a dashboard card for installed HACS components and a repository score lookup.
+- Compare scores and findings between scanned manifest versions and notify on a score drop.
+
+
 ## [0.22.0] - 2026-09-30
 
 ### Added

@@ -51,6 +51,8 @@ class ManifestInfo(BaseModel):
 class ScanJob(BaseModel):
     id: str = Field(default_factory=lambda: "")
     repo_url: str
+    requested_revision: str = ""
+    source_instance: str = ""
     name: str = ""
     status: ScanStatus = ScanStatus.QUEUED
     created_at: datetime = Field(default_factory=datetime.now)

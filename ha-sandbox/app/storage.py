@@ -277,7 +277,7 @@ def get_last_fingerprint(domain: str = "", repo_url: str = "") -> dict | None:
         ).fetchone()
     elif repo_url:
         row = conn.execute(
-            "SELECT * FROM component_fingerprints WHERE repo_url = ? ORDER BY created_at DESC LIMIT 1",
+            "SELECT * FROM component_fingerprints WHERE repo_url = ? ORDER BY created_at DESC, id DESC LIMIT 1",
             (repo_url,),
         ).fetchone()
     else:

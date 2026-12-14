@@ -112,6 +112,7 @@
 
     <!-- Tab: Installed HACS -->
     <div id="tab-installed" class="tab-content">
+        <div id="remote-inventories" class="card" hidden></div>
         <div class="card">
             <h3>Installed HACS Components</h3>
             <p style="color: var(--text-muted); margin-bottom: 12px;">
@@ -206,7 +207,7 @@ function switchTab(name) {
     document.getElementById('tab-' + name).classList.add('active');
     document.querySelector(`.tab[onclick*="'${name}'"]`).classList.add('active');
     location.hash = name;
-    if (name === 'installed') loadInstalled();
+    if (name === 'installed') { loadInstalled(); loadRemoteInventories(); }
 }
 
 // Restore tab from URL hash on load
@@ -214,6 +215,48 @@ function switchTab(name) {
     const hash = location.hash.replace('#', '');
     if (hash && document.getElementById('tab-' + hash)) switchTab(hash);
 })();
+
+async function loadRemoteInventories() {
+    const panel = document.getElementById('remote-inventories');
+    const names = await (await fetch(BASE + '/api/instances')).json();
+    panel.replaceChildren();
+    panel.hidden = !names.length;
+    for (const name of names) {
+        const section = document.createElement('section');
+        const title = document.createElement('h3');
+        title.textContent = name;
+        const rows = document.createElement('ul');
+        const button = document.createElement('button');
+        const url = BASE + '/api/instances/' + encodeURIComponent(name);
+        button.textContent = 'Scan installed versions';
+        button.onclick = async () => {
+            button.disabled = true;
+            try {
+                const response = await fetch(url + '/scan', {method: 'POST', headers: {'X-Sandbox-Action':'scan-instance'}});
+                const result = await response.json();
+                button.textContent = response.ok ? 'Queued: ' + result.total + ', skipped: ' + result.skipped : result.error;
+            } catch { button.textContent = 'Could not queue scan'; }
+            finally { button.disabled = false; }
+        };
+        section.append(title, rows, button);
+        panel.append(section);
+        try {
+            const response = await fetch(url + '/components');
+            if (!response.ok) throw new Error();
+            for (const item of await response.json()) {
+                const row = document.createElement('li');
+                row.textContent = item.repository + ' · ' + item.version + ' · ';
+                if (item.report) {
+                    const link = document.createElement('a');
+                    link.href = BASE + '/api/report/' + encodeURIComponent(item.report.id) + '/html';
+                    link.textContent = 'Last scan: ' + (item.report.ai_score ?? 'Unscored');
+                    row.append(link);
+                } else row.append('Not scanned');
+                rows.append(row);
+            }
+        } catch { rows.textContent = 'Instance inventory unavailable'; }
+    }
+}
 
 async function loadInstalled() {
     const el = document.getElementById('installed-list');
@@ -278,8 +321,17 @@ function getSuggestedFix(f) {
 async function showReport(id) {
     const resp = await fetch(BASE + '/api/report/' + id);
     const r = await resp.json();
-    document.getElementById('modal-title').textContent = r.name + ' — Score: ' + (r.ai_score || 'N/A') + '/10';
+    document.getElementById('modal-title').textContent = r.name + ' — Score: ' + (r.ai_score ?? 'N/A') + '/10';
     let html = '<p style="margin-bottom:12px">' + esc(r.ai_summary || 'No AI summary') + '</p>';
+    if (r.comparison) {
+        const c = r.comparison;
+        html += '<h4>Version comparison</h4><p>' + esc(c.from_version) + ' → ' + esc(c.to_version)
+             + ' · score change: ' + (c.delta ?? 'unscored') + '</p>';
+        for (const [label, rows] of [['Appeared', c.appeared], ['Disappeared', c.disappeared]]) {
+            html += '<details><summary>' + label + ' (' + rows.length + ')</summary><ul>'
+                  + rows.map(row => '<li>' + esc(row.join(' · ')) + '</li>').join('') + '</ul></details>';
+        }
+    }
     // Reputation trend (L.4)
     try {
         const domain = r.name.replace(/[^a-z0-9_-]/gi, '').toLowerCase();
@@ -375,7 +427,22 @@ async function showReport(id) {
         <a href="${BASE}/api/report/${id}/html" target="_blank" class="btn btn-sm" style="text-decoration:none;background:var(--primary)">HTML</a>
         <a href="${BASE}/api/report/${id}/pdf" class="btn btn-sm" style="text-decoration:none;background:#dc2626">PDF</a>
     </div>`;
-    document.getElementById('modal-body').innerHTML = html;
+    const body = document.getElementById('modal-body');
+    body.innerHTML = html;
+    if (r.can_share_rating) {
+        const button = document.createElement('button');
+        button.textContent = 'Share score and finding categories with the configured community hub';
+        button.onclick = async () => {
+            button.disabled = true;
+            try {
+                const response = await fetch(BASE + '/api/report/' + encodeURIComponent(id) + '/share-rating',
+                    {method:'POST', headers:{'X-Sandbox-Action':'share-rating'}});
+                button.textContent = response.ok ? 'Rating shared' : 'Hub did not accept this rating';
+                button.disabled = response.ok;
+            } catch { button.textContent = 'Sharing failed · retry'; button.disabled = false; }
+        };
+        body.append(button);
+    }
     document.getElementById('modal').classList.add('open');
 }
 
